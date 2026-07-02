@@ -3,18 +3,21 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>台灣外幣近 5 年歷史匯率看板</title>
+    <title>台灣外幣近 5 年歷史匯率看板 (免伺服器版)</title>
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body class="bg-gray-100 min-h-screen p-6">
 
     <div class="max-w-6xl mx-auto space-y-6">
+        
+        <!-- 頂部標題 -->
         <div class="bg-white p-6 rounded-xl shadow-sm text-center">
-            <h1 class="text-2xl font-bold text-gray-800">近 5 年外幣匯率歷史走勢</h1>
-            <p class="text-sm text-gray-500 mt-1" id="update-time">正在連線本地服務獲取 5 年大數據，請稍候...</p>
+            <h1 class="text-2xl font-bold text-gray-800">近 5 年外幣匯率歷史走勢 (純網頁雲端版)</h1>
+            <p class="text-sm text-gray-500 mt-1" id="update-time">🚀 正在直接連線 Yahoo 財經獲取 5 年大數據，請稍候...</p>
         </div>
 
+        <!-- 匯率大字卡片區 -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div class="bg-white p-6 rounded-xl shadow-sm border-l-4 border-blue-600">
                 <div class="text-sm font-semibold text-gray-400">美金 (USD) 最新</div>
@@ -38,6 +41,7 @@
             </div>
         </div>
 
+        <!-- 圖表區 -->
         <div class="bg-white p-6 rounded-xl shadow-sm">
             <div class="flex justify-between items-center mb-6">
                 <h2 class="text-lg font-bold text-gray-800" id="chart-title">5年走勢圖</h2>
@@ -48,6 +52,7 @@
                     <button onclick="updateChart('VND')" class="px-3 py-1.5 bg-red-600 text-white text-sm rounded shadow hover:bg-red-700 transition">越南盾</button>
                 </div>
             </div>
+
             <div class="relative w-full h-[450px]">
                 <canvas id="rateChart"></canvas>
             </div>
@@ -55,18 +60,80 @@
     </div>
 
     <script>
-        let rawData = {};
+        let rawData = { USD: [], JPY: [], EUR: [], VND: [] };
         let myChart = null;
 
-        async function fetchRates() {
+        // 計算過去 5 年的時間戳記 (秒)
+        const now = Math.floor(Date.now() / 1000);
+        const fiveYearsAgo = now - (5 * 365 * 24 * 60 * 60);
+
+        const TICKERS = {
+            "USD": "TWD=X",
+            "JPY": "JPYTWD=X",
+            "EUR": "EURTWD=X",
+            "VND_USD": "VND=X"
+        };
+
+        // 利用公開的 query2 管道直接從網頁前端向 Yahoo 財經拿資料 (免 Python 後端)
+        async function fetchTickerData(ticker) {
+            const url = `https://query1.finance.yahoo.com/v7/finance/download/${ticker}?period1=${fiveYearsAgo}&period2=${now}&interval=1d&events=history&includeAdjustedClose=true`;
+            const response = await fetch(url);
+            if (!response.ok) throw new Error(`無法獲取 ${ticker}`);
+            const text = await response.text();
+            
+            // 解析 CSV 格式
+            const lines = text.split('\n').slice(1);
+            const dataMap = new Map();
+            
+            lines.forEach(line => {
+                const cols = line.split(',');
+                if (cols.length >= 5 && cols[0] && cols[4] !== 'null') {
+                    const date = cols[0]; // YYYY-MM-DD
+                    const closePrice = parseFloat(cols[4]);
+                    if (!isNaN(closePrice)) {
+                        dataMap.set(date, closePrice);
+                    }
+                }
+            });
+            return dataMap;
+        }
+
+        async function initApp() {
             try {
-                const response = await fetch('http://127.0.0.1:5000/api/rates');
-                rawData = await response.json();
+                // 1. 同步抓取所有外匯數據
+                const [usdMap, jpyMap, eurMap, vndUsdMap] = await Promise.all([
+                    fetchTickerData(TICKERS.USD),
+                    fetchTickerData(TICKERS.JPY),
+                    fetchTickerData(TICKERS.EUR),
+                    fetchTickerData(TICKERS.VND_USD)
+                ]);
+
+                // 2. 轉換標準貨幣
+                usdMap.forEach((price, date) => rawData.USD.push({ date, rate: price }));
+                jpyMap.forEach((price, date) => rawData.JPY.push({ date, rate: price }));
+                eurMap.forEach((price, date) => rawData.EUR.push({ date, rate: price }));
+
+                // 3. 進行越南盾交叉換算 (1台幣換多少越南盾 = usd_vnd / usd_twd)
+                usdMap.forEach((usd_twd, date) => {
+                    if (vndUsdMap.has(date)) {
+                        const usd_vnd = vndUsdMap.get(date);
+                        if (usd_twd > 0) {
+                            const twd_vnd = usd_vnd / usd_twd;
+                            rawData.VND.push({ date, rate: twd_vnd });
+                        }
+                    }
+                });
+
+                // 排序日期
+                Object.keys(rawData).forEach(key => {
+                    rawData[key].sort((a, b) => a.date.localeCompare(b.date));
+                });
+
                 displayCards();
-                updateChart('USD'); 
+                updateChart('USD');
             } catch (error) {
-                console.error("無法取得匯率資料:", error);
-                document.getElementById('update-time').innerHTML = "<span class='text-red-500 font-bold'>❌ 本地伺服器連線失敗。</span>";
+                console.error(error);
+                document.getElementById('update-time').innerHTML = "<span class='text-red-500 font-bold'>❌ 載入 Yahoo 財經數據失敗，請重新整理網頁。</span>";
             }
         }
 
@@ -76,12 +143,9 @@
                 const list = rawData[code];
                 if (list && list.length > 0) {
                     const latest = list[list.length - 1];
-                    if (code === 'VND') {
-                        document.getElementById(`card-${code}`).innerText = latest.rate.toFixed(2) + ' VND';
-                    } else {
-                        document.getElementById(`card-${code}`).innerText = latest.rate.toFixed(2) + ' TWD';
-                    }
-                    document.getElementById('update-time').innerText = `已成功載入 5 年歷史數據（最新資料日期：${latest.date}）`;
+                    const unit = code === 'VND' ? ' VND' : ' TWD';
+                    document.getElementById(`card-${code}`).innerText = latest.rate.toFixed(2) + unit;
+                    document.getElementById('update-time').innerText = `🎉 數據已同步！最新資料日期：${latest.date}`;
                 }
             });
         }
@@ -139,7 +203,8 @@
                 }
             });
         }
-        fetchRates();
+
+        initApp();
     </script>
 </body>
 </html>
